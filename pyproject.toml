@@ -1,0 +1,10 @@
+[project]
+name = "terminal-agent"
+version = "0.1.0"
+requires-python = ">=3.10"
+
+[project.scripts]
+myagent = "App.agent_loop:cli"
+
+[tool.setuptools]
+packages = ["App", "Utility", "mcpServers"]

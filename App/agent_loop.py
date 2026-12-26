@@ -22,11 +22,53 @@ sys.path.append(str(ROOT_DIR))
 from Utility.async_handler import async_handler
 from Utility.syncHandler import sync_handler
 
+
+
+load_dotenv(ROOT_DIR / ".env")
+
+# 2. Switch working directory if a folder path was passed in the terminal
+if len(sys.argv) > 1:
+    target_dir = Path(sys.argv[1]).resolve()
+    if not target_dir.is_dir():
+        print(f"Error: '{target_dir}' is not a valid directory.")
+        sys.exit(1)
+    os.chdir(target_dir)
+
+
 # FIles Path 
 
-MCP_SERVER = "../mcpServers/utilityServer.py"
+config = {
+    "mcpServers": {
+        "read": {
+            "command": sys.executable,
+            "args": [str(ROOT_DIR / "mcpServers" / "readServer.py")],
+            "cwd" : os.getcwd()
+        },
+        "write": {
+            "command": sys.executable,
+            "args": [str(ROOT_DIR / "mcpServers" / "writeServer.py")],
+            "cwd" : os.getcwd()
+        },
+        "edit": {
+            "command": sys.executable,
+            "args": [str(ROOT_DIR / "mcpServers" / "editServer.py")],
+            "cwd" : os.getcwd()
+        },
+        "bash": {
+            "command": sys.executable,
+            "args": [str(ROOT_DIR / "mcpServers" / "bashServer.py")],
+            "cwd" : os.getcwd()
+        },
+    }
+}
 
-load_dotenv()
+GATED_TOOLS = {
+    "write_write_file",
+    "edit_edit_file",
+    "bash_run_bash",
+}
+
+
 
 
 client = AsyncOpenAI(
@@ -37,13 +79,35 @@ client = AsyncOpenAI(
 
 SystemPrompt = [
     {
-        "role" : "system",
-        "content" : "You are a helpful terminal agent work on terminals"
+        "role": "system",
+        "content": (
+            f"You are a terminal coding agent. "
+            f"Working directory: {os.getcwd()}. OS: {sys.platform}.\n"
+            "Rules:\n"
+            "- Use read tools to inspect files before editing.\n"
+            "- Prefer edit_file over write_file for small changes to existing files.\n"
+            "- run_bash is non-interactive (no stdin). NEVER run commands that wait for user input "
+            "(e.g., `python` with no file, `git commit` without `-m`, `npm init` without `-y`, or `vim`). "
+            "Always pass non-interactive flags (`-y`, `-m`, `--yes`, etc.)."
+        ),
     }
 ]
 
 messages = SystemPrompt 
 
+
+
+
+def confirm_tool_call(fun: str, args: dict) -> bool:
+    print(f"\n[Approval Required] Tool: {fun}")
+    for key, value in args.items():
+        preview = str(value)
+        if len(preview) > 200:
+            preview = preview[:200] + "... [truncated]"
+        print(f"  {key}: {preview}")
+
+    choice = input("Allow this action? [y/N]: ").strip().lower()
+    return choice == "y"
 @async_handler
 async def consume_stream(stream,label_printed):
     full_content = []
@@ -87,7 +151,7 @@ async def consume_stream(stream,label_printed):
 
 @async_handler
 async def main():
-    async with Client(Path(MCP_SERVER)) as mcpClient:
+    async with Client(config) as mcpClient:
         mcp_tools = await mcpClient.list_tools()
         tools = [{
             "type" : "function",
@@ -138,13 +202,30 @@ async def main():
 
                 for index , tool in sorted(tool_calls.items()):
                     fun = tool.function.name
-                    args = json.loads(tool.function.arguments or "{}")
+                    try:
+                        args = json.loads(tool.function.arguments or "{}")
+                    except json.JSONDecodeError as e:
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": tool.id,
+                            "content": f"Error: Invalid JSON arguments: {e}",
+                        })
+                        continue
 
-                    result = await mcpClient.call_tool(fun,args)
+                    # Gate dangerous tools before execution
+                    if fun in GATED_TOOLS and not confirm_tool_call(fun, args):
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": tool.id,
+                            "content": "User denied this action. Do not retry unless the user asks.",
+                        })
+                        continue
 
-                    tool_output = "\n".join(
-                        block.text for block in result.content
-                    )
+                    try:
+                        result = await mcpClient.call_tool(fun, args)
+                        tool_output = "\n".join(block.text for block in result.content)
+                    except Exception as e:
+                        tool_output = f"Tool execution error: {e}"
                     
 
                     messages.append({
@@ -160,42 +241,22 @@ async def main():
                     stream=True
                 )
                 full_content , tool_calls = await consume_stream(responce,label_printed)
+            if full_content:
+                messages.append({
+                    "role" : "assistant",
+                    "content" : full_content
+                })
+
             print()
 
-            
-            #while(responce.choices[0].message.tool_calls):
-                # tool_calls = responce.choices[0].message.tool_calls
-                # for tool in tool_calls:
-                #     fun = tool.function.name
-                #     args = json.loads(tool.function.arguments or "{}")
-                    
-                #     result = await mcpClient.call_tool(fun,args)
-                    
-                #     tool_output = "\n".join(
-                #         block.text for block in result.content
-                #     )
-                    
-                    
-                #     messages.append({
-                #         "role": "tool",
-                #         "tool_call_id" : tool.id,
-                #         "content" : tool_output
-                #     })
-                
-                # responce = await client.chat.completions.create(
-                #     model=os.getenv("MODEL_NAME"),
-                #     messages=messages,
-                #     tools=tools
-                # )
-            #print("Assistant : ",responce.choices[0].message.content)
      
-        
-
-
-if __name__ == '__main__':
+def cli():
     if sys.platform == "win32":
         asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     asyncio.run(main())
 
+
+if __name__ == "__main__":
+    cli()
 
     
