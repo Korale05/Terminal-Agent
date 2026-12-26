@@ -1,5 +1,6 @@
 
 # Standard library imports
+from numpy import sort
 from types import SimpleNamespace
 import os
 import asyncio
@@ -43,12 +44,12 @@ SystemPrompt = [
 
 messages = SystemPrompt 
 
-@sync_handler
-def consume_stream(stream,label_printed):
+@async_handler
+async def consume_stream(stream,label_printed):
     full_content = []
-    calls = []
+    calls = {}
 
-    for chunk in stream:
+    async for chunk in stream:
         if not chunk.choices:
             continue
         delta = chunk.choices[0].delta
@@ -56,14 +57,14 @@ def consume_stream(stream,label_printed):
         # If we get the responce compeltey in content without tool calling
         if delta.content:
             if label_printed == False:
-                print(" 🤖  LLM Responce : ",end="")
+                print("Assistant : ",end="")
                 label_printed = True
             print(delta.content,end="",flush=True)
             full_content.append(delta.content)
         
         # If we get the tool calling in that chunk we added to the dict
         
-        for tc in sorted(delta.tool_calls or []):
+        for tc in delta.tool_calls or []:
             obj = calls.setdefault(
                     tc.index,
                     SimpleNamespace(
@@ -77,9 +78,9 @@ def consume_stream(stream,label_printed):
             if tc.id:
                 obj.id = tc.id
             if tc.function and tc.function.name:
-                obj.tc.function.name +=tc.function.name
+                obj.function.name +=tc.function.name
             if tc.function and tc.function.arguments:
-                    obj.function.arguments +=tc.function.arguments
+                obj.function.arguments +=tc.function.arguments
     return "".join(full_content) , calls
 
 
@@ -106,39 +107,87 @@ async def main():
                 "role" : "user",
                 "content" : user_input
             })
+            label_printed = False
             responce = await client.chat.completions.create(
                 model=os.getenv("MODEL_NAME"),
                 messages=messages,
                 tools=tools,
+                stream=True
             )
-            messages.append(responce.choices[0].message)
-
             
-            while(responce.choices[0].message.tool_calls):
-                tool_calls = responce.choices[0].message.tool_calls
-                for tool in tool_calls:
+            full_content , tool_calls = await consume_stream(responce,label_printed)
+
+            """ If we get the calls we have to append this calls to the context window """
+            while tool_calls:
+                full_call_info = []
+                for index , tc in sorted(tool_calls.items()):
+                    full_call_info.append({
+                        "id" : tc.id,
+                        "type" : "function",
+                        "function" : {
+                            "name" : tc.function.name,
+                            "arguments" : tc.function.arguments
+                        } 
+                    })
+                messages.append({
+                    "role" : "assistant",
+                    "tool_calls" : full_call_info 
+                })
+
+                """ Now we can calcuate the result of each tool call and send to the llm through context window """
+
+                for index , tool in sorted(tool_calls.items()):
                     fun = tool.function.name
                     args = json.loads(tool.function.arguments or "{}")
-                    
+
                     result = await mcpClient.call_tool(fun,args)
-                    
+
                     tool_output = "\n".join(
                         block.text for block in result.content
                     )
                     
-                    
+
                     messages.append({
                         "role": "tool",
                         "tool_call_id" : tool.id,
                         "content" : tool_output
                     })
-                
+
                 responce = await client.chat.completions.create(
                     model=os.getenv("MODEL_NAME"),
                     messages=messages,
-                    tools=tools
+                    tools=tools,
+                    stream=True
                 )
-            print("Assistant : ",responce.choices[0].message.content)
+                full_content , tool_calls = await consume_stream(responce,label_printed)
+            print()
+
+            
+            #while(responce.choices[0].message.tool_calls):
+                # tool_calls = responce.choices[0].message.tool_calls
+                # for tool in tool_calls:
+                #     fun = tool.function.name
+                #     args = json.loads(tool.function.arguments or "{}")
+                    
+                #     result = await mcpClient.call_tool(fun,args)
+                    
+                #     tool_output = "\n".join(
+                #         block.text for block in result.content
+                #     )
+                    
+                    
+                #     messages.append({
+                #         "role": "tool",
+                #         "tool_call_id" : tool.id,
+                #         "content" : tool_output
+                #     })
+                
+                # responce = await client.chat.completions.create(
+                #     model=os.getenv("MODEL_NAME"),
+                #     messages=messages,
+                #     tools=tools
+                # )
+            #print("Assistant : ",responce.choices[0].message.content)
      
         
 
