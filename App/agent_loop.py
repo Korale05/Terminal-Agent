@@ -21,14 +21,23 @@ sys.path.append(str(ROOT_DIR))
 # Local modules
 from Utility.async_handler import async_handler
 from Utility.syncHandler import sync_handler
+from Utility.session_store import SessionStore
 
 
 
 load_dotenv(ROOT_DIR / ".env")
 
-# 2. Switch working directory if a folder path was passed in the terminal
-if len(sys.argv) > 1:
-    target_dir = Path(sys.argv[1]).resolve()
+
+
+# 2. Parse flags and switch working directory if a folder path was passed
+resume_mode = "--resume" in sys.argv
+print(resume_mode)
+print("-----------------")
+
+path_args = [arg for arg in sys.argv[1:] if not arg.startswith("--")]
+
+if path_args:
+    target_dir = Path(path_args[0]).resolve()
     if not target_dir.is_dir():
         print(f"Error: '{target_dir}' is not a valid directory.")
         sys.exit(1)
@@ -68,13 +77,12 @@ GATED_TOOLS = {
     "bash_run_bash",
 }
 
-
-
-
 client = AsyncOpenAI(
     base_url=os.getenv("BASE_URL"),
     api_key=os.getenv("API_KEY"),
 )
+
+
 
 
 SystemPrompt = [
@@ -93,10 +101,28 @@ SystemPrompt = [
     }
 ]
 
-messages = SystemPrompt 
+
+    
+
+if resume_mode:
+    store = SessionStore.resume_latest()
+    messages = store.load()
+    print("Looking in:", store.base_dir)
+    print("Files found:", list(store.base_dir.iterdir()))
+    print(messages)
+    if not messages:
+        messages = SystemPrompt
+        store.append(message=messages[0])
+    print(f"Resumed session: {store.session_id} ({len(messages)} messages)")
+else:
+    store = SessionStore()
+    messages = SystemPrompt
+    store.append(messages[0])
 
 
-
+def add_message(msg : dict):
+    messages.append(msg)
+    store.append(msg)
 
 def confirm_tool_call(fun: str, args: dict) -> bool:
     print(f"\n[Approval Required] Tool: {fun}")
@@ -108,6 +134,8 @@ def confirm_tool_call(fun: str, args: dict) -> bool:
 
     choice = input("Allow this action? [y/N]: ").strip().lower()
     return choice == "y"
+
+
 @async_handler
 async def consume_stream(stream,label_printed):
     full_content = []
@@ -167,11 +195,14 @@ async def main():
             if user_input.strip().lower() == '/bye':
                 print("Have a good day !")
                 break
-            messages.append({
+            add_message({
                 "role" : "user",
                 "content" : user_input
             })
+            
             label_printed = False
+            print(messages)
+            print('-------------------------------------------------------------------------------')
             responce = await client.chat.completions.create(
                 model=os.getenv("MODEL_NAME"),
                 messages=messages,
@@ -193,7 +224,7 @@ async def main():
                             "arguments" : tc.function.arguments
                         } 
                     })
-                messages.append({
+                add_message({
                     "role" : "assistant",
                     "tool_calls" : full_call_info 
                 })
@@ -205,7 +236,7 @@ async def main():
                     try:
                         args = json.loads(tool.function.arguments or "{}")
                     except json.JSONDecodeError as e:
-                        messages.append({
+                        add_message({
                             "role": "tool",
                             "tool_call_id": tool.id,
                             "content": f"Error: Invalid JSON arguments: {e}",
@@ -214,7 +245,7 @@ async def main():
 
                     # Gate dangerous tools before execution
                     if fun in GATED_TOOLS and not confirm_tool_call(fun, args):
-                        messages.append({
+                        add_message({
                             "role": "tool",
                             "tool_call_id": tool.id,
                             "content": "User denied this action. Do not retry unless the user asks.",
@@ -228,7 +259,7 @@ async def main():
                         tool_output = f"Tool execution error: {e}"
                     
 
-                    messages.append({
+                    add_message({
                         "role": "tool",
                         "tool_call_id" : tool.id,
                         "content" : tool_output
@@ -242,7 +273,7 @@ async def main():
                 )
                 full_content , tool_calls = await consume_stream(responce,label_printed)
             if full_content:
-                messages.append({
+                add_message({
                     "role" : "assistant",
                     "content" : full_content
                 })
