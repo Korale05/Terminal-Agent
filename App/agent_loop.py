@@ -22,7 +22,7 @@ sys.path.append(str(ROOT_DIR))
 from Utility.async_handler import async_handler
 from Utility.syncHandler import sync_handler
 from Utility.session_store import SessionStore
-
+from Utility.context_manager import fit_to_budget
 
 
 load_dotenv(ROOT_DIR / ".env")
@@ -31,8 +31,7 @@ load_dotenv(ROOT_DIR / ".env")
 
 # 2. Parse flags and switch working directory if a folder path was passed
 resume_mode = "--resume" in sys.argv
-print(resume_mode)
-print("-----------------")
+
 
 path_args = [arg for arg in sys.argv[1:] if not arg.startswith("--")]
 
@@ -107,9 +106,6 @@ SystemPrompt = [
 if resume_mode:
     store = SessionStore.resume_latest()
     messages = store.load()
-    print("Looking in:", store.base_dir)
-    print("Files found:", list(store.base_dir.iterdir()))
-    print(messages)
     if not messages:
         messages = SystemPrompt
         store.append(message=messages[0])
@@ -180,6 +176,7 @@ async def consume_stream(stream,label_printed):
 @async_handler
 async def main():
     async with Client(config) as mcpClient:
+        global messages
         mcp_tools = await mcpClient.list_tools()
         tools = [{
             "type" : "function",
@@ -201,8 +198,11 @@ async def main():
             })
             
             label_printed = False
-            print(messages)
-            print('-------------------------------------------------------------------------------')
+            trimmed = await fit_to_budget(messages,client)
+            if trimmed is not messages:
+                messages[:] = trimmed
+                store.rewrite(messages)
+            
             responce = await client.chat.completions.create(
                 model=os.getenv("MODEL_NAME"),
                 messages=messages,
@@ -265,6 +265,11 @@ async def main():
                         "content" : tool_output
                     })
 
+                trimmed = await fit_to_budget(messages,client)
+                if trimmed is not messages:
+                    messages = trimmed
+                    store.rewrite(messages)
+                
                 responce = await client.chat.completions.create(
                     model=os.getenv("MODEL_NAME"),
                     messages=messages,

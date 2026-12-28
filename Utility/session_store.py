@@ -28,6 +28,10 @@ class SessionStore:
     def append(self,message:dict):
         with open(self.file_path,'a',encoding="utf-8") as f:
             f.write(json.dumps(message,ensure_ascii=False)+'\n')
+    def rewrite(self,messages:dict):
+        with open(self.file_path,"w",encoding="utf-8") as f:
+            f.write(json.dumps(messages,ensure_ascii=False)+'\n')
+    
         
     def load(self)->list[dict]:
         if not self.file_path.exists():
