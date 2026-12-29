@@ -1,5 +1,6 @@
 
 # Standard library imports
+
 from numpy import sort
 from types import SimpleNamespace
 import os
@@ -23,6 +24,7 @@ from Utility.async_handler import async_handler
 from Utility.syncHandler import sync_handler
 from Utility.session_store import SessionStore
 from Utility.context_manager import fit_to_budget
+from Utility.memory_store import VectorMemoryStore
 
 
 load_dotenv(ROOT_DIR / ".env")
@@ -41,6 +43,9 @@ if path_args:
         print(f"Error: '{target_dir}' is not a valid directory.")
         sys.exit(1)
     os.chdir(target_dir)
+
+memory = VectorMemoryStore()
+
 
 
 # FIles Path 
@@ -175,6 +180,8 @@ async def consume_stream(stream,label_printed):
 
 @async_handler
 async def main():
+    global last_saved_idx
+    last_saved_idx = 1
     async with Client(config) as mcpClient:
         global messages
         mcp_tools = await mcpClient.list_tools()
@@ -189,9 +196,30 @@ async def main():
         
         while True:
             user_input = input("Onkar : ")
+
+            if user_input.strip().lower() == '/remember':
+                last_saved_idx = await memory.save_session(
+                    messages,client,start_idx = last_saved_idx
+                )
+                print("Session summarized and saved to memory.")
+                continue
+
             if user_input.strip().lower() == '/bye':
                 print("Have a good day !")
+                await memory.save_session(
+                    messages, client, start_idx=last_saved_idx
+                )
+                print("Session summarized and saved to memory.")
+                print("Have a good day!")
                 break
+            
+            hits = memory.search(user_input)
+            transcript = "\n".join(str(content) for content in hits)    
+            if hits:
+                add_message({
+                    "role" : "user",
+                    "content" : f"<long_term_memory>{ transcript} </long_term_memory>"
+                })            
             add_message({
                 "role" : "user",
                 "content" : user_input
@@ -277,6 +305,7 @@ async def main():
                     stream=True
                 )
                 full_content , tool_calls = await consume_stream(responce,label_printed)
+
             if full_content:
                 add_message({
                     "role" : "assistant",
